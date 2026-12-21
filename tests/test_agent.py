@@ -23,7 +23,7 @@ def test_happy_path_produces_tested_fix(toy_repo, settings):
 
 
 def test_bad_edit_is_returned_to_the_model(toy_repo, settings):
-    bad = {**GOOD_FIX, "edits": [{"path": "src/toy/__init__.py", "old_text": "not in file", "new_text": "x"}]}
+    bad = {**GOOD_FIX, "old_text": "not in file", "new_text": "x"}
     llm = ScriptedLLM([call("SubmitFix", bad), call("SubmitFix", GOOD_FIX)], {"Triage": [BUG], "Review": [APPROVE]})
     state = run_agent(ISSUE, toy_repo, settings, llm=llm)
     assert state["outcome"] == "fix"
@@ -31,7 +31,7 @@ def test_bad_edit_is_returned_to_the_model(toy_repo, settings):
 
 
 def test_failing_tests_send_fix_back_then_retry_succeeds(toy_repo, settings):
-    breaks = {**GOOD_FIX, "edits": [{"path": "src/toy/__init__.py", "old_text": '"th", "st"', "new_text": '"th", "xx"'}]}
+    breaks = {**GOOD_FIX, "old_text": '"th", "st"', "new_text": '"th", "xx"'}
     llm = ScriptedLLM([call("SubmitFix", breaks), call("SubmitFix", GOOD_FIX)], {"Triage": [BUG], "Review": [APPROVE]})
     state = run_agent(ISSUE, toy_repo, settings, llm=llm)
     assert state["outcome"] == "fix" and state["rounds"] == 2
@@ -40,7 +40,7 @@ def test_failing_tests_send_fix_back_then_retry_succeeds(toy_repo, settings):
 
 def test_reviewer_rejection_until_limit_gives_unverified(toy_repo, settings):
     reject = {"approved": False, "feedback": "Too broad."}
-    other = {**GOOD_FIX, "edits": [{"path": "src/toy/__init__.py", "old_text": "in (11, 12):", "new_text": "in (11, 12, 13, 13):"}]}
+    other = {**GOOD_FIX, "new_text": "in (11, 12, 13, 13):"}
     llm = ScriptedLLM([call("SubmitFix", GOOD_FIX), call("SubmitFix", other)], {"Triage": [BUG], "Review": [reject, reject]})
     state = run_agent(ISSUE, toy_repo, settings, llm=llm)
     assert state["outcome"] == "fix_unverified" and "Not approved" in state["comment"]
@@ -71,9 +71,22 @@ def test_model_that_stops_using_tools_is_nudged_then_stopped(toy_repo, settings)
 
 
 def test_repeating_a_rejected_fix_is_refused(toy_repo, settings):
-    breaks = {**GOOD_FIX, "edits": [{"path": "src/toy/__init__.py", "old_text": '"th", "st"', "new_text": '"th", "xx"'}]}
+    breaks = {**GOOD_FIX, "old_text": '"th", "st"', "new_text": '"th", "xx"'}
     llm = ScriptedLLM([call("SubmitFix", breaks), call("think", {"thought": "13 -> th"}), call("SubmitFix", breaks),
                        call("SubmitFix", GOOD_FIX)], {"Triage": [BUG], "Review": [APPROVE]})
     state = run_agent(ISSUE, toy_repo, settings, llm=llm)
     assert state["outcome"] == "fix" and state["rounds"] == 2
     assert any("same change" in m.content for m in llm.seen[-1] if m.type == "tool")
+
+
+
+
+class BrokenToolCall(Exception):
+    body = {"error_type": "INVALID_TOOL_GENERATION"}
+
+
+def test_broken_tool_call_from_the_model_is_retried(toy_repo, settings):
+    llm = ScriptedLLM([BrokenToolCall("422"), call("SubmitFix", GOOD_FIX)], {"Triage": [BUG], "Review": [APPROVE]})
+    state = run_agent(ISSUE, toy_repo, settings, llm=llm)
+    assert state["outcome"] == "fix"
+    assert "could not be read as a tool call" in llm.seen[1][-1].content

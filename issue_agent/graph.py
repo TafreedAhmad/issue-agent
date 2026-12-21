@@ -104,7 +104,17 @@ def build_agent(llm, repo: RepoTools, settings: Settings):
         extra = []
         if steps == settings.max_steps:
             extra = [HumanMessage("This is your last step. Call SubmitFix now with your best fix.")]
-        response: AIMessage = investigator.invoke(state["messages"] + extra)
+        for attempt in range(3):
+            try:
+                response: AIMessage = investigator.invoke(state["messages"] + extra)
+                break
+            except Exception as e:  # e.g. Cohere's INVALID_TOOL_GENERATION
+                if "INVALID_TOOL_GENERATION" not in f"{getattr(e, 'body', '')} {e}" or attempt == 2:
+                    raise
+                _log("[model] the model produced a broken tool call, asking it to try again")
+                extra = extra + [HumanMessage(
+                    "Your last reply could not be read as a tool call. Make one simple tool call with plain arguments."
+                )]
         for call in response.tool_calls:
             _log(f"[step {steps}] {call['name']}({_short(call['args']) if call['name'] != 'SubmitFix' else '...'})")
         if not response.tool_calls:
@@ -134,7 +144,7 @@ def build_agent(llm, repo: RepoTools, settings: Settings):
                 except ValidationError as e:
                     content = f"Error: the fix is not in the right format: {str(e)[:600]}"
                 else:
-                    changes, errors = compute_changes(repo, submitted.edits)
+                    changes, errors = compute_changes(repo, [Edit(**e) for e in submitted.to_fix()["edits"]])
                     if errors:
                         content = "The fix could not be applied:\n" + "\n".join(errors) + "\nCorrect it and call SubmitFix again."
                         _log("[submit] rejected: " + errors[0])
@@ -143,7 +153,7 @@ def build_agent(llm, repo: RepoTools, settings: Settings):
                                    "Re-read the feedback, use think to trace the example, and try a different fix.")
                         _log("[submit] rejected: same as a previously rejected fix")
                     else:
-                        fix, diff = submitted.model_dump(), make_diff(changes)
+                        fix, diff = submitted.to_fix(), make_diff(changes)
                         content = "Fix received. It will now be tested and reviewed."
                         _log(f"[submit] fix accepted, {len(changes)} file(s) changed")
             else:

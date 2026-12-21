@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import difflib
-import json
+import html
 import os
 import re
 import shutil
@@ -27,36 +27,102 @@ class Edit(BaseModel):
 
 
 class SubmitFix(BaseModel):
-    """Submit your final fix. Call this once you understand the root cause."""
+    """Submit your final fix as one search-and-replace edit. Call this once you understand the root cause."""
 
     root_cause: str = Field(description="One or two sentences on what is wrong in the code and why.")
     explanation: str = Field(description="How the change fixes it.")
-    edits: list[Edit] = Field(description=(
-        "The minimal list of search-and-replace edits. Each edit is an object like "
-        '{"path": "src/package/module.py", "old_text": "exact text copied from the file", "new_text": "replacement text"}. '
-        "old_text must appear exactly once in the file."
+    path: str = Field(description="File to change, relative to the repository root, e.g. 'src/package/module.py'.")
+    old_text: str = Field(description=(
+        "The exact lines to replace, copied from read_file without the 'NN | ' prefix. Must appear exactly once in "
+        "the file. To change several nearby lines, include all of them."
     ))
+    new_text: str = Field(description="The replacement lines, with the same indentation as the original.")
     confidence: Literal["high", "medium", "low"] = Field(description='How sure you are: "high", "medium" or "low".')
-
-    @field_validator("edits", mode="before")
-    @classmethod
-    def _edits_from_json_text(cls, value):
-        # Some models send the list as a JSON string, or a single edit instead of a list
-        if isinstance(value, str):
-            value = json.loads(value)
-        return [value] if isinstance(value, dict) else value
 
     @field_validator("confidence", mode="before")
     @classmethod
     def _lowercase(cls, value):
         return value.strip().lower() if isinstance(value, str) else value
 
+    def to_fix(self) -> dict:
+        return {
+            "root_cause": self.root_cause,
+            "explanation": self.explanation,
+            "edits": [{"path": self.path, "old_text": self.old_text, "new_text": self.new_text}],
+            "confidence": self.confidence,
+        }
+
 
 Changes = dict[str, tuple[str, str]]  # relative path -> (original text, new text)
 
 
+_LINE_PREFIX = re.compile(r"^\s*\d+ \|(?: |$)", re.M)
+
+
+def _strip_line_numbers(text: str) -> str:
+    """Remove read_file's 'NN | ' prefixes if every non-empty line has one."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if lines and all(_LINE_PREFIX.match(line) for line in lines):
+        return _LINE_PREFIX.sub("", text)
+    return text
+
+
+def _indent(line: str) -> str:
+    return line[: len(line) - len(line.lstrip())]
+
+
+def _locate(current: str, old: str) -> tuple[slice | None, int, tuple[str, str] | None]:
+    """Find old in current: exactly first, then ignoring indentation and trailing spaces.
+
+    Returns (span, number of matches, (model indent, real indent) if indentation differed).
+    """
+    count = current.count(old)
+    if count == 1:
+        start = current.index(old)
+        return slice(start, start + len(old)), 1, None
+    if count > 1:
+        return None, count, None
+
+    old_lines = old.splitlines()
+    while old_lines and not old_lines[0].strip():
+        old_lines.pop(0)
+    while old_lines and not old_lines[-1].strip():
+        old_lines.pop()
+    if not old_lines:
+        return None, 0, None
+    want = [line.strip() for line in old_lines]
+    file_lines = current.splitlines(keepends=True)
+    hits = [i for i in range(len(file_lines) - len(want) + 1)
+            if [line.strip() for line in file_lines[i:i + len(want)]] == want]
+    if len(hits) != 1:
+        return None, len(hits), None
+    i = hits[0]
+    start = sum(len(line) for line in file_lines[:i])
+    block = "".join(file_lines[i:i + len(want)])
+    end = start + len(block) - (1 if block.endswith("\n") else 0)
+    return slice(start, end), 1, (_indent(old_lines[0]), _indent(file_lines[i]))
+
+
+def _reindent(new: str, model_indent: str, real_indent: str) -> str:
+    lines = new.splitlines(keepends=True)
+    return "".join(real_indent + line[len(model_indent):] if line.strip() and line.startswith(model_indent) else line
+                   for line in lines)
+
+
+def _closest_lines(current: str, old: str, n: int = 3) -> list[str]:
+    first = next((line.strip() for line in old.splitlines() if line.strip()), "")
+    lines = current.splitlines()
+    stripped = [line.strip() for line in lines]
+    return [f"line {stripped.index(m) + 1}: {lines[stripped.index(m)]}"
+            for m in difflib.get_close_matches(first, stripped, n=n, cutoff=0.5)]
+
+
 def compute_changes(repo: RepoTools, edits: list[Edit]) -> tuple[Changes, list[str]]:
-    """Apply edits in memory. Returns the changed files and any problems found."""
+    """Apply edits in memory. Returns the changed files and any problems found.
+
+    Common copying slips are tolerated: 'NN | ' prefixes, HTML-escaped characters,
+    and wrong indentation, as long as the text still matches exactly one place.
+    """
     changes: Changes = {}
     errors: list[str] = []
     if not edits:
@@ -71,20 +137,32 @@ def compute_changes(repo: RepoTools, edits: list[Edit]) -> tuple[Changes, list[s
         if not path.is_file():
             errors.append(f"Edit {i}: '{edit.path}' is not an existing file.")
             continue
-        if not edit.old_text:
-            errors.append(f"Edit {i}: old_text is empty.")
-            continue
         original = changes[rel][0] if rel in changes else path.read_text(encoding="utf-8")
         current = changes[rel][1] if rel in changes else original
-        count = current.count(edit.old_text)
-        if count == 0:
-            hint = " It looks like it includes the 'NN | ' line-number prefix; remove it." if re.search(r"^\s*\d+ \| ", edit.old_text, re.M) else ""
-            errors.append(f"Edit {i}: old_text was not found in '{rel}'. Copy it exactly from read_file.{hint}")
+
+        old, new = edit.old_text, edit.new_text
+        if _strip_line_numbers(old) != old:
+            old, new = _strip_line_numbers(old), _strip_line_numbers(new)
+        if old != html.unescape(old) and old not in current:
+            old, new = html.unescape(old), html.unescape(new)
+        if not old.strip():
+            errors.append(f"Edit {i}: old_text is empty.")
             continue
+
+        span, count, indents = _locate(current, old)
         if count > 1:
             errors.append(f"Edit {i}: old_text appears {count} times in '{rel}'. Include more surrounding lines so it is unique.")
             continue
-        changes[rel] = (original, current.replace(edit.old_text, edit.new_text, 1))
+        if span is None:
+            first = next((line for line in old.splitlines() if line.strip()), "")
+            close = _closest_lines(current, old)
+            hint = ("\nThe closest lines in the file are:\n" + "\n".join(close)) if close else ""
+            errors.append(f"Edit {i}: old_text was not found in '{rel}'. Your first line was: {first.strip()!r}.{hint}\n"
+                          "Copy the text exactly from the file and try again.")
+            continue
+        if indents:
+            new = _reindent(new, *indents)
+        changes[rel] = (original, current[:span.start] + new + current[span.stop:])
     return changes, errors
 
 
@@ -129,7 +207,7 @@ def _safe_env(copy_root: Path) -> dict:
 
 
 def copy_repo(src: Path, dst: Path) -> None:
-    """Copy a repository"""
+    """Copy a repository without its .git folder, virtual environments or caches."""
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*SKIP_DIRS, "*.egg-info", ".venv*"))
 
 

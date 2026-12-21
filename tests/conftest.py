@@ -56,7 +56,9 @@ def call(name, args, i=[0]):
 GOOD_FIX = {
     "root_cause": "13 is missing from the teen special case.",
     "explanation": "Treat 11, 12 and 13 as 'th'.",
-    "edits": [{"path": "src/toy/__init__.py", "old_text": "in (11, 12):", "new_text": "in (11, 12, 13):"}],
+    "path": "src/toy/__init__.py",
+    "old_text": "in (11, 12):",
+    "new_text": "in (11, 12, 13):",
     "confidence": "high",
 }
 
@@ -76,7 +78,10 @@ class ScriptedLLM:
         self.seen.append(messages)
         if not self.turns:
             return AIMessage(content="I am not sure.")
-        return self.turns.pop(0)
+        turn = self.turns.pop(0)
+        if isinstance(turn, Exception):
+            raise turn
+        return turn
 
     def with_structured_output(self, schema):
         return RunnableLambda(lambda _: schema(**self.structured[schema.__name__].pop(0)))

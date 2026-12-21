@@ -33,12 +33,29 @@ def test_read_file_numbers_lines_and_handles_bad_input(toy_repo):
 
 def test_edit_validation_messages(toy_repo):
     tools = RepoTools(toy_repo)
-    _, errors = compute_changes(tools, [Edit(path="src/toy/__init__.py", old_text="    4 |     if value", new_text="x")])
-    assert "line-number prefix" in errors[0]
     _, errors = compute_changes(tools, [Edit(path="src/toy/__init__.py", old_text="th", new_text="x")])
     assert "appears" in errors[0]
+    _, errors = compute_changes(tools, [Edit(path="src/toy/__init__.py", old_text="if value % 100 in (11, 12, 14):", new_text="x")])
+    assert "not found" in errors[0] and "line 4:     if value % 100 in (11, 12):" in errors[0]
     changes, errors = compute_changes(tools, [Edit(path="src/toy/__init__.py", old_text="in (11, 12):", new_text="in (11, 12, 13):")])
     assert not errors and "+    if value % 100 in (11, 12, 13):" in make_diff(changes)
+
+
+def test_common_copying_slips_are_tolerated(toy_repo):
+    tools = RepoTools(toy_repo)
+    expected = "    if value % 100 in (11, 12, 13):\n        return"
+    slips = [
+        ("    4 |     if value % 100 in (11, 12):", "    4 |     if value % 100 in (11, 12, 13):"),   # line-number prefix
+        ("if value % 100 in (11, 12):\n    return f\"{value}th\"",                                   # lost indentation
+         "if value % 100 in (11, 12, 13):\n    return f\"{value}th\""),
+        ("if value % 100 in (11, 12):  ", "if value % 100 in (11, 12, 13):"),                        # trailing spaces
+    ]
+    for old, new in slips:
+        changes, errors = compute_changes(tools, [Edit(path="src/toy/__init__.py", old_text=old, new_text=new)])
+        assert not errors, (old, errors)
+        assert expected in changes["src/toy/__init__.py"][1], old
+    changes, errors = compute_changes(tools, [Edit(path="src/toy/__init__.py", old_text="if value &lt; 0: pass", new_text="x")])
+    assert errors  # escaped text that doesn't exist still fails
 
 
 def test_tests_run_on_a_copy_and_compare(toy_repo, settings):
@@ -60,10 +77,8 @@ def test_new_failures_are_not_acceptable(toy_repo, settings):
     assert "tests/test_toy.py::test_basic" in after.failed_tests and not results_acceptable(before, after)
 
 
-def test_submit_fix_accepts_common_model_variations():
-    import json
+def test_submit_fix_is_flat_and_converts_to_edits():
     from issue_agent.patching import SubmitFix
-    edit = {"path": "a.py", "old_text": "x", "new_text": "y"}
-    as_text = SubmitFix(root_cause="r", explanation="e", edits=json.dumps([edit]), confidence="High")
-    single = SubmitFix(root_cause="r", explanation="e", edits=edit, confidence="low")
-    assert as_text.edits[0].path == single.edits[0].path == "a.py" and as_text.confidence == "high"
+    fix = SubmitFix(root_cause="r", explanation="e", path="a.py", old_text="x", new_text="y", confidence="High")
+    assert fix.confidence == "high"
+    assert fix.to_fix()["edits"] == [{"path": "a.py", "old_text": "x", "new_text": "y"}]
