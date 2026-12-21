@@ -9,6 +9,7 @@ triage -> investigate <-> tools -> verify -> review -> report
 from __future__ import annotations
 
 import json
+import sys
 from typing import Annotated, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -27,6 +28,7 @@ from .patching import Edit, SubmitFix, SuiteResult, compute_changes, make_diff, 
 from .prompts import INVESTIGATOR_SYSTEM, REVIEW_SYSTEM, TRIAGE_SYSTEM, wrap_issue  
 from .report import build_comment, outcome_of  
 from .tools import RepoTools, call_tool, make_langchain_tools  
+
 
 
 class Triage(BaseModel):
@@ -64,8 +66,17 @@ class AgentState(TypedDict, total=False):
     outcome: str
 
 
+LOG_HOOKS: list = []  # extra listeners like the MCP server forwarding progress to the client
+
+
 def _log(msg: str) -> None:
-    print(msg, flush=True)
+    # stderr, so the MCP server's stdout channel stays clean
+    print(msg, file=sys.stderr, flush=True)
+    for hook in LOG_HOOKS:
+        try:
+            hook(msg)
+        except Exception:
+            pass
 
 
 def _short(args: dict) -> str:

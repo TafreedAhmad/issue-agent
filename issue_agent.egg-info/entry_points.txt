@@ -1,0 +1,3 @@
+[console_scripts]
+issue-agent = issue_agent.cli:main
+issue-agent-mcp = issue_agent.mcp_server:main
