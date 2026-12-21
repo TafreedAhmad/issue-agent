@@ -45,7 +45,8 @@ def toy_repo(tmp_path):
 @pytest.fixture
 def settings():
     return Settings(provider="test", model="scripted", max_steps=6, max_review_rounds=1,
-                    test_command=["python", "-m", "pytest", "-q", "-rf", "-p", "no:cacheprovider"], test_timeout=120)
+                    test_command=["python", "-m", "pytest", "-q", "-rf", "-p", "no:cacheprovider"], test_timeout=120,
+                    sandbox="local")
 
 
 def call(name, args, i=[0]):

@@ -23,6 +23,9 @@ class Settings:
     max_review_rounds: int = 2   # extra attempts after a rejected fix
     test_command: list[str] = field(default_factory=lambda: shlex.split(DEFAULT_TEST_COMMAND))
     test_timeout: int = 300      # seconds
+    sandbox: str = "auto"        # auto (Docker if running), docker, or local
+    sandbox_python: str = "3.12"
+    sandbox_extras: str = "tests"  # optional-dependency group installed in the sandbox image
 
 
 def load_settings() -> Settings:
@@ -38,6 +41,9 @@ def load_settings() -> Settings:
         max_review_rounds=int(os.getenv("AGENT_MAX_REVIEW_ROUNDS", "2")),
         test_command=shlex.split(os.getenv("TEST_COMMAND", DEFAULT_TEST_COMMAND)),
         test_timeout=int(os.getenv("TEST_TIMEOUT", "300")),
+        sandbox=os.getenv("AGENT_SANDBOX", "auto").strip().lower(),
+        sandbox_python=os.getenv("SANDBOX_PYTHON", "3.12"),
+        sandbox_extras=os.getenv("SANDBOX_EXTRAS", "tests"),
     )
 
 

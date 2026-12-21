@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import difflib
+import functools
+import hashlib
 import html
 import os
 import re
@@ -9,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -181,6 +184,7 @@ class SuiteResult:
     failed_tests: list[str] = field(default_factory=list)
     duration: float = 0.0
     output_tail: str = ""
+    sandbox: str = "local"
 
     def summary(self) -> str:
         if not self.ran:
@@ -211,22 +215,135 @@ def copy_repo(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*SKIP_DIRS, "*.egg-info", ".venv*"))
 
 
-def run_tests(repo_root: Path, changes: Changes | None, command: list[str], timeout: int) -> SuiteResult:
-    """Copy the repo, apply the changes, and run the test command on the copy."""
-    command = [sys.executable if part == "python" else part for part in command]
+class SandboxError(RuntimeError):
+    """The Docker sandbox couldn't be prepared."""
+
+
+@functools.lru_cache(maxsize=1)
+def docker_available() -> bool:
+    exe = shutil.which("docker")
+    if not exe:
+        return False
+    try:
+        return subprocess.run([exe, "info", "--format", "{{.ServerVersion}}"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def resolve_sandbox(mode: str) -> str:
+    """'auto' uses Docker when it is running, otherwise the local copy."""
+    if mode == "local":
+        return "local"
+    if docker_available():
+        return "docker"
+    if mode == "docker":
+        raise SandboxError("AGENT_SANDBOX=docker, but Docker isn't running. Start Docker or use AGENT_SANDBOX=auto.")
+    return "local"
+
+
+DEPENDENCY_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "requirements-dev.txt", "requirements-test.txt")
+
+DOCKERFILE = """FROM python:{python}-slim
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0
+COPY . /build
+RUN pip install pytest \\
+ && for f in requirements.txt requirements-dev.txt requirements-test.txt; do \\
+      if [ -f /build/$f ]; then pip install -r /build/$f; fi; done \\
+ && if [ -f /build/pyproject.toml ] || [ -f /build/setup.py ]; then \\
+      pip install "/build[{extras}]" || pip install /build; fi \\
+ && rm -rf /build
+RUN useradd --create-home --uid 1000 runner
+USER runner
+WORKDIR /repo
+"""
+
+
+def _image_tag(repo_root: Path, python: str, extras: str) -> str:
+    digest = hashlib.sha256(DOCKERFILE.format(python=python, extras=extras).encode())
+    for name in DEPENDENCY_FILES:
+        if (repo_root / name).is_file():
+            digest.update(name.encode() + (repo_root / name).read_bytes())
+    return f"issue-agent-sandbox:{digest.hexdigest()[:12]}"
+
+
+_built_images: set[str] = set()
+
+
+def ensure_image(repo_root: Path, python: str = "3.12", extras: str = "tests", timeout: int = 900) -> str:
+    """Build (once) an image with the repository's dependencies installed. Needs the network only here."""
+    tag = _image_tag(repo_root, python, extras)
+    if tag in _built_images:
+        return tag
+    docker = shutil.which("docker") or "docker"
+    exists = subprocess.run([docker, "image", "inspect", tag], capture_output=True)
+    if exists.returncode != 0:
+        with tempfile.TemporaryDirectory(prefix="issue-agent-build-", ignore_cleanup_errors=True) as tmp:
+            context = Path(tmp) / "context"
+            copy_repo(repo_root, context)
+            (context / "Dockerfile.issue-agent").write_text(DOCKERFILE.format(python=python, extras=extras), encoding="utf-8")
+            build = subprocess.run([docker, "build", "-q", "-t", tag, "-f", str(context / "Dockerfile.issue-agent"), str(context)],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        if build.returncode != 0:
+            tail = "\n".join((build.stdout + build.stderr).strip().splitlines()[-15:])
+            raise SandboxError(f"Building the sandbox image failed:\n{tail}")
+    _built_images.add(tag)
+    return tag
+
+
+def _make_readable(root: Path) -> None:
+    """Let the container's unprivileged user read the copy (temp folders are private by default)."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        os.chmod(dirpath, 0o755)
+        for name in filenames:
+            os.chmod(os.path.join(dirpath, name), 0o644)
+
+
+def docker_command(copy: Path, image: str, command: list[str], name: str) -> list[str]:
+    return [
+        shutil.which("docker") or "docker", "run", "--rm", "--name", name,
+        "--network", "none",                      # no internet: nothing can be downloaded or sent out
+        "--memory", "1g", "--cpus", "2", "--pids-limit", "256",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--read-only", "--tmpfs", "/tmp:rw,size=256m",
+        "-e", "PYTHONPATH=/repo/src:/repo", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "HOME=/tmp",
+        "-v", f"{copy}:/repo",
+        image,
+        *["python" if part in ("python", sys.executable) else part for part in command],
+    ]
+
+
+def run_tests(repo_root: Path, changes: Changes | None, command: list[str], timeout: int,
+              sandbox: str = "local", python: str = "3.12", extras: str = "tests") -> SuiteResult:
+    """Copy the repo, apply the changes, and run the test command on the copy.
+
+    sandbox="local" runs on this machine with secrets removed from the environment.
+    sandbox="docker" runs in a container with no network, no secrets, limited resources and a non-root user.
+    """
+    repo_root = Path(repo_root)
+    image = ensure_image(repo_root, python, extras) if sandbox == "docker" else None
     with tempfile.TemporaryDirectory(prefix="issue-agent-", ignore_cleanup_errors=True) as tmp:
         copy = Path(tmp) / "repo"
-        copy_repo(Path(repo_root), copy)
+        copy_repo(repo_root, copy)
         for rel, (_, new) in (changes or {}).items():
             (copy / rel).write_text(new, encoding="utf-8")
+        if image:
+            _make_readable(copy)
+            name = f"issue-agent-{uuid.uuid4().hex[:12]}"
+            args, cwd, env = docker_command(copy, image, command, name), None, None
+        else:
+            args = [sys.executable if part == "python" else part for part in command]
+            cwd, env = copy, _safe_env(copy)
         start = time.perf_counter()
         try:
-            proc = subprocess.run(command, cwd=copy, env=_safe_env(copy), capture_output=True, text=True,
+            proc = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", timeout=timeout)
         except subprocess.TimeoutExpired:
-            return SuiteResult(ran=False, duration=timeout, output_tail=f"Tests timed out after {timeout} seconds.")
+            if image:
+                subprocess.run([shutil.which("docker") or "docker", "kill", name], capture_output=True)
+            return SuiteResult(ran=False, duration=timeout, output_tail=f"Tests timed out after {timeout} seconds.",
+                               sandbox=sandbox)
         except OSError as e:
-            return SuiteResult(ran=False, output_tail=f"Could not start the test command: {e}")
+            return SuiteResult(ran=False, output_tail=f"Could not start the test command: {e}", sandbox=sandbox)
         duration = time.perf_counter() - start
 
     output = proc.stdout + proc.stderr
@@ -241,7 +358,15 @@ def run_tests(repo_root: Path, changes: Changes | None, command: list[str], time
         failed_tests=sorted(set(failed_tests)),
         duration=round(duration, 1),
         output_tail="\n".join(output.strip().splitlines()[-25:]),
+        sandbox=sandbox,
     )
+
+
+def run_suite(settings, repo_root: Path, changes: Changes | None = None, extra_args: list[str] | None = None) -> SuiteResult:
+    """run_tests with the sandbox and test command from the settings."""
+    return run_tests(repo_root, changes, settings.test_command + list(extra_args or []), settings.test_timeout,
+                     sandbox=resolve_sandbox(settings.sandbox), python=settings.sandbox_python,
+                     extras=settings.sandbox_extras)
 
 
 def results_acceptable(before: SuiteResult, after: SuiteResult) -> bool:

@@ -8,7 +8,11 @@ It runs as a GitHub Action: label an issue `agent-fix`, and about two minutes la
 
 ## Demo
 
-VIDEO_GOES_HERE
+
+
+https://github.com/user-attachments/assets/607b1d7d-718d-462c-aed9-86928934c133
+
+
 
 ## Highlights
 

@@ -14,7 +14,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from .config import Settings, load_settings
-from .patching import Edit, SuiteResult, compute_changes, make_diff, results_acceptable, run_tests
+from .patching import Edit, SandboxError, SuiteResult, compute_changes, make_diff, results_acceptable, run_suite
 from .tools import RepoTools
 from .tools import ToolError as RepoToolError
 
@@ -33,6 +33,7 @@ class TestSummary(BaseModel):
     failed_tests: list[str]
     duration_seconds: float
     output_tail: str
+    sandbox: str = Field(description="'docker' (isolated container) or 'local' (temporary copy on this machine).")
 
 
 class VerifyResult(BaseModel):
@@ -81,7 +82,7 @@ class Workspace:
         """Test results for the unchanged repository, re-run only when files change."""
         key = self.fingerprint()
         if not self._baseline or self._baseline[0] != key:
-            self._baseline = (key, run_tests(self.repo.root, None, self.settings.test_command, self.settings.test_timeout))
+            self._baseline = (key, run_suite(self.settings, self.repo.root))
         return self._baseline[1]
 
     def check_selectors(self, select: list[str]) -> list[str]:
@@ -103,8 +104,7 @@ class Workspace:
 
 
 def _summary(result: SuiteResult) -> TestSummary:
-    return TestSummary(ran=result.ran, passed=result.passed, failed=result.failed, failed_tests=result.failed_tests,
-                       duration_seconds=result.duration, output_tail=result.output_tail[-3000:])
+    return TestSummary(ran=result.ran, passed=result.passed, failed=result.failed, failed_tests=result.failed_tests, duration_seconds=result.duration, output_tail=result.output_tail[-3000:], sandbox=result.sandbox)
 
 
 def create_server(repo_path: str | Path, settings: Settings | None = None) -> MCPServer:
@@ -140,9 +140,10 @@ def create_server(repo_path: str | Path, settings: Settings | None = None) -> MC
         e.g. ["tests/test_number.py"] or ["tests/test_number.py::test_ordinal"]. Use it to reproduce a bug."""
         selectors = ws.check_selectors(select or [])
         await ctx.report_progress(0, 1, f"Running tests{' for ' + ', '.join(selectors) if selectors else ''}")
-        command = ws.settings.test_command + selectors
-        result = await anyio.to_thread.run_sync(
-            lambda: run_tests(ws.repo.root, None, command, ws.settings.test_timeout))
+        try:
+            result = await anyio.to_thread.run_sync(lambda: run_suite(ws.settings, ws.repo.root, None, selectors))
+        except SandboxError as e:
+            raise ToolError(str(e)) from None
         return _summary(result)
 
     @app.tool(annotations=READ_ONLY)
@@ -159,11 +160,13 @@ def create_server(repo_path: str | Path, settings: Settings | None = None) -> MC
                                   newly_failing=[], now_passing=[], acceptable=False)
             ws.last_verification = result
             return result
-        await ctx.report_progress(0, 2, "Running tests on the unchanged code")
-        before = await anyio.to_thread.run_sync(ws.baseline)
-        await ctx.report_progress(1, 2, "Running tests with the patch applied")
-        after = await anyio.to_thread.run_sync(
-            lambda: run_tests(ws.repo.root, changes, ws.settings.test_command, ws.settings.test_timeout))
+        try:
+            await ctx.report_progress(0, 2, "Running tests on the unchanged code")
+            before = await anyio.to_thread.run_sync(ws.baseline)
+            await ctx.report_progress(1, 2, "Running tests with the patch applied")
+            after = await anyio.to_thread.run_sync(lambda: run_suite(ws.settings, ws.repo.root, changes))
+        except SandboxError as e:
+            raise ToolError(str(e)) from None
         await ctx.report_progress(2, 2, "Done")
         result = VerifyResult(
             applied=True, errors=[], diff=make_diff(changes),

@@ -24,7 +24,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages  
 
 from .config import Settings  
-from .patching import Edit, SubmitFix, SuiteResult, compute_changes, make_diff, run_tests, results_acceptable  
+from .patching import Edit, SubmitFix, SuiteResult, compute_changes, make_diff, results_acceptable, run_suite  
 from .prompts import INVESTIGATOR_SYSTEM, REVIEW_SYSTEM, TRIAGE_SYSTEM, wrap_issue  
 from .report import build_comment, outcome_of  
 from .tools import RepoTools, call_tool, make_langchain_tools  
@@ -190,10 +190,10 @@ def build_agent(llm, repo: RepoTools, settings: Settings):
         before = state.get("tests_before")
         if before is None:
             _log("[verify] running tests on the unchanged code...")
-            before = run_tests(repo.root, None, settings.test_command, settings.test_timeout).to_dict()
+            before = run_suite(settings, repo.root).to_dict()
         changes, _ = compute_changes(repo, [Edit(**e) for e in state["fix"]["edits"]])
-        _log("[verify] running tests with the fix applied...")
-        after = run_tests(repo.root, changes, settings.test_command, settings.test_timeout)
+        _log(f"[verify] running tests with the fix applied ({settings.sandbox} sandbox)...")
+        after = run_suite(settings, repo.root, changes)
         ok = results_acceptable(SuiteResult(**before), after)
         _log(f"[verify] before: {SuiteResult(**before).summary()} | after: {after.summary()} | acceptable: {ok}")
         return {"tests_before": before, "tests_after": after.to_dict(), "tests_ok": ok}
