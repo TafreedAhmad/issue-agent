@@ -8,7 +8,7 @@ It runs as a GitHub Action: label an issue `agent-fix`, and about two minutes la
 
 ## Demo
 
-<video controls src="Video Project-1.mp4" title="Demo"></video>
+VIDEO_GOES_HERE
 
 ## Highlights
 

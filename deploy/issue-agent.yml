@@ -1,0 +1,92 @@
+name: issue-agent
+
+# Runs when someone with write access adds the "agent-fix" label to an issue.
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+concurrency:
+  group: issue-agent-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  investigate:
+    if: github.event.label.name == 'agent-fix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v4
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the agent
+        uses: actions/checkout@v4
+        with:
+          repository: TafreedAhmad/issue-agent
+          path: agent
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r agent/requirements.txt
+          python -m pip install -e "target[tests]"
+
+      - name: Run the agent
+        working-directory: agent
+        env:
+          AGENT_PROVIDER: cohere
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          LANGSMITH_TRACING: "true"
+          LANGSMITH_ENDPOINT: https://aws.api.smith.langchain.com
+          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+          LANGSMITH_PROJECT: issue-agent-live
+          ISSUE_REF: ${{ github.repository }}#${{ github.event.issue.number }}
+        run: python -m issue_agent --repo ../target --issue "$ISSUE_REF" --out ../out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-comment
+          path: out/
+          retention-days: 7
+
+  comment:
+    needs: investigate
+    if: always() && needs.investigate.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        if: needs.investigate.result == 'success'
+        with:
+          name: agent-comment
+          path: out
+
+      - name: Post the result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          RESULT: ${{ needs.investigate.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$RESULT" = "success" ] && [ -f "out/issue-$NUMBER.md" ]; then
+            gh issue comment "$NUMBER" --repo "$REPO" --body-file "out/issue-$NUMBER.md"
+          else
+            gh issue comment "$NUMBER" --repo "$REPO" --body "The issue agent couldn't finish this run. Details: $RUN_URL"
+          fi
