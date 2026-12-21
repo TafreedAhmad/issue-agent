@@ -10,7 +10,7 @@ It runs as a GitHub Action: label an issue `agent-fix`, and about two minutes la
 
 ## Demo
 
-(https://github.com/user-attachments/assets/607b1d7d-718d-462c-aed9-86928934c133)
+https://github.com/user-attachments/assets/607b1d7d-718d-462c-aed9-86928934c133
 
 ## Highlights
 
@@ -49,7 +49,11 @@ flowchart TD
 
 issue-agent also runs as an [MCP](https://modelcontextprotocol.io) server, so any MCP client can investigate a repository and **prove a fix with the test suite before suggesting it**. The server never modifies the repository: every patch is tested on a copy, and the client decides whether to apply it.
 
-MCP_VIDEO_GOES_HERE
+
+
+https://github.com/user-attachments/assets/7c8d971a-d993-446d-aee6-8d8a0b2a985f
+
+
 
 | Tool | What it does |
 |---|---|
