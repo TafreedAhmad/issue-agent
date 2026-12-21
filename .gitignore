@@ -7,3 +7,4 @@ outputs/
 .vscode/
 .DS_Store
 Thumbs.db
+*.mp4
