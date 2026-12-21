@@ -230,7 +230,7 @@ def build_agent(llm, repo: RepoTools, settings: Settings):
     return g.compile()
 
 
-def run_agent(issue: dict, repo_path: str, settings: Settings, llm=None) -> dict:
+def run_agent(issue: dict, repo_path: str, settings: Settings, llm=None, callbacks: list | None = None) -> dict:
     if llm is None:
         from .config import get_llm
 
@@ -239,6 +239,6 @@ def run_agent(issue: dict, repo_path: str, settings: Settings, llm=None) -> dict
     limit = 10 + 3 * settings.max_steps * (settings.max_review_rounds + 1)
     return agent.invoke(
         {"issue": issue},
-        config={"recursion_limit": limit, "run_name": f"issue-agent #{issue.get('number', '?')}",
+                config={"recursion_limit": limit, "callbacks": callbacks or [], "run_name": f"issue-agent #{issue.get('number', '?')}",
                 "metadata": {"issue": json.dumps({k: issue.get(k) for k in ('number', 'url')})}},
     )

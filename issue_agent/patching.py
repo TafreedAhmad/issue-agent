@@ -128,13 +128,17 @@ def _safe_env(copy_root: Path) -> dict:
     return env
 
 
+def copy_repo(src: Path, dst: Path) -> None:
+    """Copy a repository"""
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*SKIP_DIRS, "*.egg-info", ".venv*"))
+
+
 def run_tests(repo_root: Path, changes: Changes | None, command: list[str], timeout: int) -> SuiteResult:
     """Copy the repo, apply the changes, and run the test command on the copy."""
     command = [sys.executable if part == "python" else part for part in command]
-    ignore = shutil.ignore_patterns(*SKIP_DIRS, "*.egg-info", ".venv*")
     with tempfile.TemporaryDirectory(prefix="issue-agent-", ignore_cleanup_errors=True) as tmp:
         copy = Path(tmp) / "repo"
-        shutil.copytree(repo_root, copy, ignore=ignore)
+        copy_repo(Path(repo_root), copy)
         for rel, (_, new) in (changes or {}).items():
             (copy / rel).write_text(new, encoding="utf-8")
         start = time.perf_counter()

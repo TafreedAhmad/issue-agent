@@ -43,6 +43,22 @@ cp .env.example .env    # add your keys
 python -m issue_agent --repo ../humanize --issue-file issues/ordinal-13.md
 python -m issue_agent --repo ../humanize --issue owner/repo#12
 ```
+## Evaluation
+
+The agent is scored on 15 planted bugs in [humanize](https://github.com/python-humanize/humanize), from easy one-line slips to bugs described only by their symptoms. Each bug is planted in a temporary copy, the agent runs on the matching issue, and the result is scored:
+
+- **Solved**: the full test suite passes after the fix
+- **Right file**: the fix edits the file where the bug was planted
+- **Exact fix**: the fix restores the original code exactly
+- **Cost**: steps, model calls, tokens and time
+
+```bash
+python -m evals.run_eval --repo ../humanize --validate
+python -m evals.run_eval --repo ../humanize --only ordinal-13,size-boundary
+python -m evals.run_eval --repo ../humanize
+```
+
+Results are saved to `evals/results/` as a Markdown table and JSONL.
 
 ## Tests
 
