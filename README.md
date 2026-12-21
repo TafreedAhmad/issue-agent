@@ -1,6 +1,9 @@
 # issue-agent
 
 ![tests](https://github.com/TafreedAhmad/issue-agent/actions/workflows/tests.yml/badge.svg)
+[![PyPI](https://img.shields.io/pypi/v/issue-agent-mcp)](https://pypi.org/project/issue-agent-mcp/)
+
+<!-- mcp-name: io.github.TafreedAhmad/issue-agent -->
 
 **An AI agent that reads a GitHub issue, investigates the codebase, and proposes a fix that it has checked against the project's own test suite.**
 
@@ -78,10 +81,20 @@ The image is built once per set of dependencies; that is the only time the netwo
 
 ### Set it up
 
+Install it from [PyPI](https://pypi.org/project/issue-agent-mcp/) and add it to Claude Code:
+
 ```bash
-pip install -e .
-claude mcp add issue-agent -- /path/to/.venv/bin/issue-agent-mcp --repo /path/to/repository
+pip install issue-agent-mcp
+claude mcp add issue-agent -- issue-agent-mcp --repo /path/to/repository
 ```
+
+Or, with [uv](https://docs.astral.sh/uv/), without installing anything first:
+
+```bash
+claude mcp add issue-agent -- uvx issue-agent-mcp --repo /path/to/repository
+```
+
+It is also listed in the [official MCP registry](https://registry.modelcontextprotocol.io) as `io.github.TafreedAhmad/issue-agent`.
 
 Then in Claude Code, run `/mcp__issue-agent__fix_issue owner/repo#1`, or just ask it to use the issue-agent tools.
 

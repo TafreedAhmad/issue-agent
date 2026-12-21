@@ -9,3 +9,6 @@ outputs/
 Thumbs.db
 *.mp4
 *.mp4
+dist/
+build/
+*.egg-info/

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.TafreedAhmad/issue-agent",
+  "title": "issue-agent",
+  "description": "Investigate GitHub issues and prove bug fixes with the test suite in a Docker sandbox.",
+  "repository": {
+    "url": "https://github.com/TafreedAhmad/issue-agent",
+    "source": "github"
+  },
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "issue-agent-mcp",
+      "version": "0.2.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--repo",
+          "description": "Path to the repository to investigate",
+          "default": "."
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "COHERE_API_KEY",
+          "description": "Cohere API key, only needed for the investigate_issue tool",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "GITHUB_TOKEN",
+          "description": "GitHub token for private repositories or higher rate limits",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "AGENT_SANDBOX",
+          "description": "Where tests run: auto, docker or local",
+          "default": "auto"
+        }
+      ]
+    }
+  ]
+}

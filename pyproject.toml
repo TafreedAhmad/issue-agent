@@ -1,14 +1,28 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "issue-agent"
+name = "issue-agent-mcp"
 version = "0.2.0"
 description = "An AI agent and MCP server that investigates GitHub issues and verifies fixes against the test suite."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tafreed Ahmad" }]
+keywords = ["mcp", "mcp-server", "ai-agent", "langgraph", "llm", "github", "bug-fixing", "docker"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Bug Tracking",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = [
     "langgraph>=1.3",
     "langchain-core>=1.9",
@@ -19,6 +33,11 @@ dependencies = [
     "python-dotenv",
     "requests",
 ]
+
+[project.urls]
+Homepage = "https://github.com/TafreedAhmad/issue-agent"
+Source = "https://github.com/TafreedAhmad/issue-agent"
+Issues = "https://github.com/TafreedAhmad/issue-agent/issues"
 
 [project.optional-dependencies]
 anthropic = ["langchain-anthropic"]
