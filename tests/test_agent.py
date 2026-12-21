@@ -40,7 +40,8 @@ def test_failing_tests_send_fix_back_then_retry_succeeds(toy_repo, settings):
 
 def test_reviewer_rejection_until_limit_gives_unverified(toy_repo, settings):
     reject = {"approved": False, "feedback": "Too broad."}
-    llm = ScriptedLLM([call("SubmitFix", GOOD_FIX), call("SubmitFix", GOOD_FIX)], {"Triage": [BUG], "Review": [reject, reject]})
+    other = {**GOOD_FIX, "edits": [{"path": "src/toy/__init__.py", "old_text": "in (11, 12):", "new_text": "in (11, 12, 13, 13):"}]}
+    llm = ScriptedLLM([call("SubmitFix", GOOD_FIX), call("SubmitFix", other)], {"Triage": [BUG], "Review": [reject, reject]})
     state = run_agent(ISSUE, toy_repo, settings, llm=llm)
     assert state["outcome"] == "fix_unverified" and "Not approved" in state["comment"]
 
@@ -66,3 +67,13 @@ def test_model_that_stops_using_tools_is_nudged_then_stopped(toy_repo, settings)
     llm = ScriptedLLM([], {"Triage": [BUG]})
     state = run_agent(ISSUE, toy_repo, settings, llm=llm)
     assert state["outcome"] == "gave_up" and len(llm.seen) == 3
+    
+
+
+def test_repeating_a_rejected_fix_is_refused(toy_repo, settings):
+    breaks = {**GOOD_FIX, "edits": [{"path": "src/toy/__init__.py", "old_text": '"th", "st"', "new_text": '"th", "xx"'}]}
+    llm = ScriptedLLM([call("SubmitFix", breaks), call("think", {"thought": "13 -> th"}), call("SubmitFix", breaks),
+                       call("SubmitFix", GOOD_FIX)], {"Triage": [BUG], "Review": [APPROVE]})
+    state = run_agent(ISSUE, toy_repo, settings, llm=llm)
+    assert state["outcome"] == "fix" and state["rounds"] == 2
+    assert any("same change" in m.content for m in llm.seen[-1] if m.type == "tool")

@@ -59,6 +59,12 @@ class RepoTools:
                 continue
             entries.append(p.name + ("/" if p.is_dir() else ""))
         return "\n".join(entries)
+    
+    def source_files(self, limit: int = 60) -> str:
+        files = [self.relative(p) for p in self.iter_files(self.root, "*.py")
+                 if not {"tests", "test", "docs"} & set(p.relative_to(self.root).parts)]
+        more = f"\n... and {len(files) - limit} more" if len(files) > limit else ""
+        return "\n".join(files[:limit]) + more
 
     # ---------- tools ----------
     def list_files(self, directory: str = ".", pattern: str = "*") -> str:
@@ -116,6 +122,9 @@ class RepoTools:
         body = "\n".join(f"{n:>5} | {lines[n - 1]}" for n in range(start, end + 1))
         footer = f"\n(Showing lines {start}-{end} of {total}. Read more with start_line={end + 1}.)" if truncated else ""
         return f"{self.relative(target)} (lines {start}-{end} of {total})\n{body}{footer}"
+        
+    def think(self, thought: str) -> str:
+        return "Noted. Continue."
 
 
 # ---------- tool schemas the model sees ----------
@@ -135,6 +144,8 @@ class ReadFileArgs(BaseModel):
     start_line: int = Field(1, description="First line to show (1-based).")
     end_line: int | None = Field(None, description="Last line to show. Leave empty for the end of the file (max 250 lines at once).")
 
+class ThinkArgs(BaseModel):
+    thought: str = Field(description="Your step-by-step reasoning.")
 
 TOOL_SPECS = {
     "list_files": (
@@ -151,6 +162,11 @@ TOOL_SPECS = {
         ReadFileArgs,
         "Read a file with line numbers, up to 250 lines per call. The 'NN | ' prefix is not part of the file: "
         "never copy it into SubmitFix. Example: read_file(path='src/pkg/number.py', start_line=40, end_line=120).",
+    ),
+    "think": (
+        ThinkArgs,
+        "Think step by step without changing anything. Use it before SubmitFix to trace the example from the issue "
+        "through your planned change, line by line, and check the result is what the issue expects.",
     ),
 }
 

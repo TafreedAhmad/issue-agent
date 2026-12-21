@@ -34,8 +34,7 @@ class Triage(BaseModel):
 
     kind: Literal["bug", "feature", "question", "other"] = Field(description="What kind of issue this is.")
     has_enough_detail: bool = Field(description="True if it says what was called, what happened and what was expected.")
-    summary: str = Field(description="One sentence restating the problem.")
-    search_terms: list[str] = Field(description="Up to 5 function names or keywords to search the code for.")
+    summary: str = Field(description="One sentence restating the problem.") 
 
 
 class Review(BaseModel):
@@ -60,6 +59,7 @@ class AgentState(TypedDict, total=False):
     tests_ok: bool
     review: dict
     rounds: int
+    rejected_diffs: list[str]
     comment: str
     outcome: str
 
@@ -88,9 +88,9 @@ def build_agent(llm, repo: RepoTools, settings: Settings):
                 HumanMessage(
                     "Investigate this issue and propose a fix.\n\n"
                     f"{wrap_issue(state['issue'])}\n\n"
-                    f"Triage summary: {result.summary}\n"
-                    f"Suggested search terms: {', '.join(result.search_terms[:5]) or 'none'}\n\n"
-                    f"Top level of the repository:\n{repo.top_level()}"
+                    f"Triage summary: {result.summary}\n\n"
+                    f"Top level of the repository:\n{repo.top_level()}\n\n"
+                    f"Python source files (tests not shown):\n{repo.source_files()}"
                 ),
             ]
         return update
@@ -138,6 +138,10 @@ def build_agent(llm, repo: RepoTools, settings: Settings):
                     if errors:
                         content = "The fix could not be applied:\n" + "\n".join(errors) + "\nCorrect it and call SubmitFix again."
                         _log("[submit] rejected: " + errors[0])
+                    elif make_diff(changes) in state.get("rejected_diffs", []):
+                        content = ("This is exactly the same change as a fix that was already rejected. "
+                                   "Re-read the feedback, use think to trace the example, and try a different fix.")
+                        _log("[submit] rejected: same as a previously rejected fix")
                     else:
                         fix, diff = submitted.model_dump(), make_diff(changes)
                         content = "Fix received. It will now be tested and reviewed."
@@ -200,6 +204,7 @@ def build_agent(llm, repo: RepoTools, settings: Settings):
             _log(f"[review] sending the fix back for another attempt ({rounds}/{settings.max_review_rounds})")
             update.update(
                 fix=None, steps=0, nudges=0,
+                rejected_diffs=state.get("rejected_diffs", []) + [state["diff"]],
                 messages=[HumanMessage(
                     f"Your fix was rejected:\n{verdict.feedback}\n\n"
                     "Investigate further and call SubmitFix again with a corrected fix."

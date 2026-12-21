@@ -78,7 +78,8 @@ def run_bug(bug: dict, repo: Path, settings: Settings, validate_only: bool = Fal
         try:
             state = run_agent(issue, copy, settings, llm=llm, callbacks=[counter])
         except Exception as e:  # keep going with the other bugs
-            return {**row, "status": "error", "error": f"{type(e).__name__}: {str(e)[:300]}",
+            detail = getattr(e, "body", None) or str(e)
+            return {**row, "status": "error", "error": f"{type(e).__name__}: {str(detail)[:500]}",
                     "seconds": round(time.perf_counter() - start, 1), "llm_calls": counter.calls}
         seconds = time.perf_counter() - start
 
