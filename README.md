@@ -1,5 +1,7 @@
 # issue-agent
 
+![tests](https://github.com/TafreedAhmad/issue-agent/actions/workflows/tests.yml/badge.svg)
+
 **An AI agent that reads a GitHub issue, investigates the codebase, and proposes a fix that it has checked against the project's own test suite.**
 
 It runs as a GitHub Action: label an issue `agent-fix`, and about two minutes later the agent replies with the root cause, a diff, and before/after test results.
@@ -8,11 +10,7 @@ It runs as a GitHub Action: label an issue `agent-fix`, and about two minutes la
 
 ## Demo
 
-
-
-https://github.com/user-attachments/assets/607b1d7d-718d-462c-aed9-86928934c133
-
-
+(https://github.com/user-attachments/assets/607b1d7d-718d-462c-aed9-86928934c133)
 
 ## Highlights
 
@@ -22,6 +20,8 @@ https://github.com/user-attachments/assets/607b1d7d-718d-462c-aed9-86928934c133
 - **Measured**: an evaluation harness scores the agent on 15 planted bugs of increasing difficulty
 - **Deployed**: a GitHub Action with least-privilege permissions, gated by a maintainer-only label
 - **Observable**: every step traced in LangSmith
+- **MCP server**: Claude Code, Claude Desktop, Cursor or any MCP client can use the agent's tools and prove fixes before suggesting them
+- **Sandboxed verification**: AI-written code runs in a locked-down Docker container with no network, no secrets and a non-root user
 
 ## How it works
 
@@ -44,6 +44,42 @@ flowchart TD
 4. **Verify** runs the project's tests before and after the change, on a temporary copy with secrets removed from the environment.
 5. **Review**: failing tests reject the fix automatically; otherwise a second model call reviews it. Rejected fixes are retried a limited number of times, and an identical resubmission is refused.
 6. **Report** posts a Markdown comment with the root cause, diff, test results and confidence.
+
+## Use it from Claude Code: the MCP server
+
+issue-agent also runs as an [MCP](https://modelcontextprotocol.io) server, so any MCP client can investigate a repository and **prove a fix with the test suite before suggesting it**. The server never modifies the repository: every patch is tested on a copy, and the client decides whether to apply it.
+
+MCP_VIDEO_GOES_HERE
+
+| Tool | What it does |
+|---|---|
+| `list_files`, `search_code`, `read_file` | Read-only, path-checked exploration |
+| `run_tests` | Run all or selected tests to reproduce a bug. Only test paths are accepted, never command-line options |
+| `verify_patch` | Apply edits, across several files if needed, to a temporary copy and run the full suite before and after. Returns the diff, newly failing tests and now-passing tests |
+| `get_issue` | Fetch a GitHub issue and its comments |
+| `investigate_issue` | Run the full autonomous agent, streaming its steps as progress updates |
+
+It also provides **resources** (`repo://overview`, `repo://file/{path}`, `results://last-verification`), a **prompt** (`fix_issue`), safety **annotations** on every tool (read-only, closed-world or open-world), and typed, structured results. Built on the official MCP Python SDK v2.
+
+### Sandboxed verification
+
+Tests run inside a Docker container with:
+
+- **no network** (`--network none`): nothing can be downloaded or sent out
+- **no secrets**: no environment variables from the host
+- a **non-root user**, a read-only filesystem, no Linux capabilities and no privilege escalation
+- memory, CPU and process limits, and a timeout
+
+The image is built once per set of dependencies; that is the only time the network is used. When Docker isn't running, verification falls back to a temporary copy with secrets removed (`AGENT_SANDBOX=auto|docker|local`). An integration test proves the isolation, and CI runs it on every push.
+
+### Set it up
+
+```bash
+pip install -e .
+claude mcp add issue-agent -- /path/to/.venv/bin/issue-agent-mcp --repo /path/to/repository
+```
+
+Then in Claude Code, run `/mcp__issue-agent__fix_issue owner/repo#1`, or just ask it to use the issue-agent tools.
 
 ## Evaluation
 
@@ -97,19 +133,21 @@ Results are written to `evals/results/` as a Markdown table and JSONL.
 - **Errors go back to the model** instead of crashing the run, so it can correct itself.
 - **Issue text is treated as untrusted**: it's wrapped and the prompts say never to follow instructions inside it.
 - **Bounded autonomy**: step, retry and time limits keep cost and runtime predictable.
+- **Isolated verification**: AI-written code is only ever run in a sandboxed copy, never in the real repository.
 - **Least privilege in CI**: the job that runs the agent can only read; a separate job with write access only posts the comment. Credentials aren't left on disk.
 - **Provider-agnostic**: Cohere, Claude or local Ollama via one setting.
 
 ## Limitations and future work
 
 - **Single-edit fixes**: a fix is one search-and-replace edit, which can span several lines but not several files.
-- **Test isolation**: tests run on the same runner that holds the model API key. The label gate means only issues a maintainer has read are processed. Running tests in a network-less container is the next step.
+- **Sandbox start-up**: the first verification on a new machine builds the sandbox image, which takes a minute or two.
+- **Next for the MCP server**: publishing to PyPI and the MCP registry, and a hosted HTTP version with authentication.
 - **Scope of the evaluation**: 15 planted bugs in one small library. Next: a subset of SWE-bench Lite, repeated runs per bug, and a comparison across models.
 - **Reasoning limits**: the free-tier model still struggles with some boundary bugs, and the reviewer occasionally rejects a fix that passes every test.
 
 ## Tech stack
 
-Python 3.12 · LangGraph · LangChain · Cohere Command A · LangSmith · GitHub Actions · pytest
+Python 3.12 · LangGraph · LangChain · MCP (Python SDK v2) · Docker · Cohere Command A · LangSmith · GitHub Actions · pytest
 
 ## Run it locally
 
@@ -132,22 +170,25 @@ python -m issue_agent --repo ../humanize --issue owner/repo#12
 ```
 issue_agent/
   graph.py      LangGraph state machine: triage, investigate, verify, review, report
+  mcp_server.py MCP server: tools, resources, prompt, sandboxed verification
   tools.py      read-only repository tools (list, search, read, think)
-  patching.py   edit validation, diffs, sandboxed test runs
+  patching.py   edit validation, diffs, Docker sandbox and test runs
   prompts.py    system prompts
   report.py     the issue comment
   github.py     loading issues from GitHub or a file
 evals/
   bugs.py       15 planted bugs with issue reports
   run_eval.py   evaluation harness and scoring
-tests/          21 unit tests, using a scripted model and a toy repository
-deploy/         the GitHub Actions workflow
+tests/          32 tests: unit tests, MCP client tests and a Docker isolation test
+deploy/         the GitHub Actions workflow for the issue bot
+.github/        CI: all tests on every push, including real Docker
 ```
 
 ## Tests
 
 ```bash
 python -m pytest
+RUN_DOCKER_TESTS=1 python -m pytest    # also runs the real Docker isolation test
 ```
 
-The tests use a scripted model and a toy repository, so they run offline in seconds. They cover the tools' safety checks, edit matching, test comparison, retries, review rejection, repeated-fix refusal and step limits.
+The tests use a scripted model and a toy repository, so they run offline in seconds. They cover the tools' safety checks, edit matching, test comparison, retries, review rejection, repeated-fix refusal and step limits. The MCP tests talk to the server through a real MCP client, and the Docker test proves the sandbox has no network, no root and no host secrets.
